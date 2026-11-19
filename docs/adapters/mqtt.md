@@ -4,7 +4,7 @@
 
 The MQTT source protocol adapter enables SFC to collect data from MQTT brokers by subscribing to specified topics. It subscribes with MQTT 3.1.1 (Eclipse Paho) at QoS 1, over plain TCP or TLS, with optional username/password authentication, wildcard topics and topic name mapping. The adapter can process both structured and unstructured MQTT messages, converting them into the standardized SFC channel format for further processing and storage.
 
-This adapter is particularly useful in IoT scenarios where devices and sensors publish their data to MQTT topics, allowing SFC to integrate seamlessly with existing MQTT-based infrastructure. The client ID is generated (`MqttAdapter-<adapter>-<UUID>`). The adapter only reads; to publish to a broker, use the [MQTT target](../targets/mqtt.md).
+This adapter is particularly useful in IoT scenarios where devices and sensors publish their data to MQTT topics, allowing SFC to integrate seamlessly with existing MQTT-based infrastructure. The client ID is generated (`MqttAdapter-<adapter>-<UUID>`) unless the broker has a [ClientId](#clientid), and the session is clean unless [CleanSession](#cleansession) is `false`. The adapter only reads; to publish to a broker, use the [MQTT target](../targets/mqtt.md).
 
 ## Deploy this adapter
 
@@ -708,8 +708,11 @@ TLS is used when [EndPoint](#endpoint) starts with `ssl://`. For `ssl://` endpoi
 
 **Properties:**
 - [Certificate](#certificate)
+- [CleanSession](#cleansession)
+- [ClientId](#clientid)
 - [ConnectTimeout](#connecttimeout)
 - [EndPoint](#endpoint)
+- [KeepAlive](#keepalive)
 - [Password](#password)
 - [Port](#port)
 - [PrivateKey](#privatekey)
@@ -728,6 +731,37 @@ Key aspects:
 - Required for `ssl://` endpoints: the adapter loads the client certificate and private key for every TLS connection
 - Should point to a valid X.509 certificate file in PEM format.
 - Used in conjunction with the private key for client authentication
+
+**Type**: String
+
+---
+### CleanSession
+Set to `false` to keep the session of the source on the broker. The broker then holds the subscriptions of the source and the messages that are published for them at QoS 1 or 2 while SFC is not connected (SFC is restarted, loads a new configuration, or the connection is lost), and sends these messages when SFC connects again. With `true` the broker keeps nothing for the source: what is published while SFC is not connected is not delivered, except for retained messages.
+
+A broker keeps a session under its client ID, so a [ClientId](#clientid) is required when CleanSession is `false`.
+
+Key aspects:
+
+- A message that is published at QoS 0 is not kept by the broker
+- How many messages a broker keeps for a session, and for how long, are settings of the broker
+- The adapter does not unsubscribe when it stops, as the subscriptions are what the broker keeps messages for. This also goes for topics that are removed from the configuration: the broker keeps sending their messages, which the adapter ignores. To end a session, connect once with the same ClientId and CleanSession `true`
+- A message is acknowledged when the adapter receives it. Messages that the adapter has received and that are not yet read by the schedule, or not yet written by a target, when SFC stops are not sent again
+- When SFC connects again the broker sends what it kept all at once. A message that the adapter cannot take in within [ReceivedDataChannelTimeout](#receiveddatachanneltimeout) is dropped, with an error in the log. For outages in which the broker keeps more messages than [ReceivedDataChannelSize](#receiveddatachannelsize), raise that setting
+- Every time the client has reconnected the adapter subscribes again, and the broker sends the retained messages of the topics again
+
+**Type**: Boolean
+
+Default is true
+
+---
+### ClientId
+The client ID the source connects to the broker with. Without a ClientId the adapter generates a new ID (`MqttAdapter-<adapter>-<UUID>`) for every connection.
+
+Key aspects:
+
+- A broker allows one connection for a client ID. Every source has its own connection, so when more than one source of the adapter uses the broker, the ID of a source is the ClientId followed by `-` and the source ID
+- Give every SFC instance that reads from the broker its own ClientId. Two clients with the same ID keep taking the connection from each other
+- Required to keep the session ([CleanSession](#cleansession) is `false`), and by brokers that authorize a client by its ID
 
 **Type**: String
 
@@ -751,6 +785,14 @@ The URL of the MQTT broker:
 Without a scheme, `tcp://` is added, or `ssl://` when [Certificate](#certificate), [PrivateKey](#privatekey) or [RootCA](#rootca) is set. A port in the URL also sets [Port](#port) when Port is not configured.
 
 **Type** : String
+
+---
+### KeepAlive
+Keep alive interval in seconds. When nothing was sent for this period the client sends a ping to the broker. A client that gets no answer, and a broker that hears nothing from the client for one and a half times the interval, take the connection as lost. With a shorter interval a connection that was lost without being closed is found sooner. Set to 0 to disable.
+
+**Type**: Int
+
+Default is 300 seconds
 
 ---
 ### Password
@@ -868,6 +910,15 @@ This setting controls the retry backoff period when connection attempts fail. It
       "type": "string",
       "description": "Client certificate file path"
     },
+    "CleanSession": {
+      "type": "boolean",
+      "description": "False keeps the session on the broker, requires ClientId",
+      "default": true
+    },
+    "ClientId": {
+      "type": "string",
+      "description": "Client id for MQTT broker connection"
+    },
     "ConnectTimeout": {
       "type": "integer",
       "description": "Connection timeout in seconds",
@@ -876,6 +927,11 @@ This setting controls the retry backoff period when connection attempts fail. It
     "EndPoint": {
       "type": "string",
       "description": "MQTT broker endpoint address"
+    },
+    "KeepAlive": {
+      "type": "integer",
+      "description": "Keep alive interval in seconds",
+      "default": 300
     },
     "Password": {
       "type": "string",
@@ -926,6 +982,17 @@ Basic configuration with required fields only:
 {
   "EndPoint": "tcp://localhost:1883",
   "Port": 1883
+}
+```
+
+A kept session, so that messages published while SFC is not connected are delivered when it connects again:
+
+```json
+{
+  "EndPoint": "tcp://localhost:1883",
+  "Port": 1883,
+  "ClientId": "sfc-line-1",
+  "CleanSession": false
 }
 ```
 
