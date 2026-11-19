@@ -109,9 +109,9 @@ class MainControllerService(
     private var metricsProcessor: MetricsProcessor? = null
 
     /**
-     * Stops the controller
+     * Stops the schedules and the metrics processing of the controller, called by stop()
      */
-    override suspend fun stop() = coroutineScope {
+    private suspend fun stopController() = coroutineScope {
         try {
             withTimeout(CLOSING_TIMEOUT ) {
                 listOf(
@@ -193,7 +193,7 @@ class MainControllerService(
 
         startMetricsProcessor()
         initializeHealthProbeService()
-
+        stopWhenProcessEnds()
 
     }
 
@@ -499,6 +499,9 @@ class MainControllerService(
         }
 
         const val CLOSING_TIMEOUT = 30000L
+
+        // Longest the end of the process is held up for the targets to be closed: the time a stop is given, and some more
+        const val SHUTDOWN_TIMEOUT = CLOSING_TIMEOUT + 5000L
         const val SFC_CORE = "SfcCore"
 
         private var healthProbeService: HealthProbeService? = null
@@ -512,5 +515,84 @@ class MainControllerService(
 
     }
 
+    // A new configuration and the end of the process can both ask for the stop, and at the same time. The one that
+    // comes second waits until the schedules are stopped and the targets are closed, and then has nothing left to do.
+    private val stopLock = kotlinx.coroutines.sync.Mutex()
+    private var stopped = false
+
+    /**
+     * Stops the controller
+     */
+    override suspend fun stop() {
+        stopLock.lock()
+        try {
+            if (!stopped) {
+                stopped = true
+                stopController()
+                removeShutdownHook()
+            }
+        } finally {
+            stopLock.unlock()
+        }
+    }
+
+    // Runs when the JVM ends for another reason than a signal that ShutdownSignals handles
+    private val shutdownHook = Thread({ stopBeforeProcessEnds() }, "sfc-main-shutdown")
+
+    /**
+     * Has the controller stopped before the process ends. Without it the process ends while the schedules run, and
+     * what the targets still buffer is never written.
+     */
+    private fun stopWhenProcessEnds() {
+        // SIGTERM and Ctrl-C: the stop runs before the JVM starts its shutdown, see ShutdownSignals
+        try {
+            ShutdownSignals.beforeExit { stopBeforeProcessEnds() }
+        } catch (_: LinkageError) {
+            // This runtime has no sun.misc.Signal: the shutdown hook is what is left
+        }
+        try {
+            Runtime.getRuntime().addShutdownHook(shutdownHook)
+        } catch (_: IllegalStateException) {
+            // The JVM is already ending
+        }
+    }
+
+    // A controller that was stopped, as it is for a new configuration, has nothing to stop when the JVM ends
+    private fun removeShutdownHook() {
+        try {
+            Runtime.getRuntime().removeShutdownHook(shutdownHook)
+        } catch (_: IllegalStateException) {
+            // The JVM is ending, and the hook is what called stop()
+        }
+    }
+
+    // The signal and the shutdown hook can both ask for the stop at the end of the process; the first one does it
+    private val endRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * Stops the controller for the end of the process: the schedules hand the values they have read to the targets
+     * and close them, and a target writes what it buffers when it is closed. Returns when the targets are closed.
+     */
+    private fun stopBeforeProcessEnds() {
+        if (!endRequested.compareAndSet(false, true)) return
+        val log = logger.getCtxLoggers(className, "shutdown")
+        log.info("Shutdown requested, stopping schedules and closing targets")
+        val controllers = scheduleControllers?.values?.filterNotNull() ?: emptyList()
+        // The stop runs on a thread of its own and is not waited for: after it has closed the targets it waits for
+        // the readers, and a reader ends at its next read, which can be a read interval away.
+        val stopping = Thread({ runBlocking { stop() } }, "sfc-main-stop")
+        stopping.isDaemon = true
+        stopping.start()
+        // The process can end when the targets are closed
+        val wait = SHUTDOWN_TIMEOUT.toDuration(DurationUnit.MILLISECONDS)
+        val closed = runBlocking {
+            controllers.map { async { it.waitUntilTargetsClosed(wait) } }.awaitAll().all { it }
+        }
+        if (closed) {
+            log.info("Schedules stopped and targets closed")
+        } else {
+            log.warning("Targets were not closed within ${SHUTDOWN_TIMEOUT / 1000} seconds, data that they still buffer may be lost")
+        }
+    }
 
 }
