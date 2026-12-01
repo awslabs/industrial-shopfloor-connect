@@ -65,6 +65,27 @@ $env:SFC_CONFIG = Get-Content -Raw example.json
 sfcx -info
 ```
 
+## Stopping the process
+
+Stop SFC with SIGTERM (`kill <pid>`, `docker stop`, `systemctl stop`) or `Ctrl-C`. The SFC core handles these
+signals: before the process ends it stops its schedules, the values that were read are handed to the targets and the
+targets are closed. A target that buffers data writes what it holds when it is closed. The log then has the line
+`Schedules stopped and targets closed`, and the process exits with the exit code of the signal (143 for SIGTERM, 130
+for `Ctrl-C`).
+
+- The stop takes as long as the targets need to write, and at most 35 seconds. A supervisor that waits less cuts it
+  short: Docker waits 10 seconds before it kills a container, so use `docker stop -t 40`, or
+  `stop_grace_period: 40s` in a compose file.
+- A second `Ctrl-C` ends the process at once, without waiting for the stop.
+- A process that is killed (SIGKILL, a power cut) does not write what its targets buffer.
+- Values that an adapter has received and that its schedule has not read yet, as with the MQTT adapter between two
+  reads, are not written.
+- When the JVM ends in another way, the core stops its schedules from a shutdown hook. Targets that only write files
+  still write what they buffer. A target whose client libraries are shut down by hooks of their own, as for the
+  AWS S3 Tables target, can then no longer write.
+- Protocol adapters and targets that run as IPC services are processes of their own: stop each of them the same way.
+  A target service closes its target from a shutdown hook, so the limit of the previous point applies to it.
+
 ## Running the process from a single jar file
 
 The uberjar, its launchers and how its configuration differs are described in

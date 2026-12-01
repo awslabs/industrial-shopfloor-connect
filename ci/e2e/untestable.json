@@ -7,6 +7,5 @@
   {"what": "Windows behaviour (paths, service wrapper)", "why": "CodeBuild runs Linux"},
   {"what": "Genuine AWS throttling", "why": "cannot be produced on demand against real services; covered on the wire by the AWS stub cases"},
   {"what": "IoT credential provider expiry and refresh", "why": "the shortest credential lifetime is 15 minutes, too slow for a push run"},
-  {"what": "Flush on SIGTERM", "why": "sfc-main installs no shutdown hook, so buffered data is lost on stop; pinned as a known defect rather than tested as a feature"},
   {"what": "Exact values of wall-clock simulations (Sinus, Random, ...)", "why": "depend on time; only ranges and membership are asserted"}
 ]

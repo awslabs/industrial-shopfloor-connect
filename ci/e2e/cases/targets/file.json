@@ -3572,14 +3572,20 @@
     },
     {
       "id": "TGT-FILE-SHUTDOWN-LOSS-01",
-      "title": "Records buffered in a file target are lost when sfc-main is stopped (known defect)",
+      "title": "Records buffered in a file target are written when sfc-main is stopped",
       "tier": "core",
       "priority": "P1",
-      "intent": "B buffers up to 1000 records or 1 MB and never reaches either. FileTargetWriter.close() would flush them (FileTargetWriter.kt:329-332), but sfc-main installs no JVM shutdown hook - only the IPC services do (IpcTargetServer.kt:94) - so SIGTERM drops B's buffer. File assertions read the sink after the runner has stopped SFC, so an empty B is the observed loss. In-process and uberjar only: in IPC mode B runs in its own service, whose hook flushes (TGT-FILE-SHUTDOWN-FLUSH-IPC-01).",
+      "intent": "B buffers up to 1000 records or 1 MB and never reaches either, so what it holds is written only when the target is closed (FileTargetWriter.kt:329-332). Once its controller has started, sfc-main handles SIGTERM and SIGINT itself (MainControllerService.kt:196, :549, ShutdownSignals.kt:48): before the JVM starts its shutdown the controller is stopped (MainControllerService.kt:576-589), so the schedule's writer hands on what was read and closes its targets (ScheduleWriter.kt:127-139), and the process then exits with 128 + the signal number (ShutdownSignals.kt:59-70), the exit code it had before. File assertions read the sink after the runner has stopped SFC, so a file with B's records, the line that is logged when the stop is done, and exit code 143 prove that the stop ran and the process still ended on the signal. Without this the JVM ends while the schedules run and B's buffer is dropped: B stays empty. In-process and uberjar only: in IPC mode B runs in its own service, which stops in its own way (TGT-FILE-SHUTDOWN-FLUSH-IPC-01).",
       "pins": [
         "targets/file-target/src/main/kotlin/com/amazonaws/sfc/filetarget/FileTargetWriter.kt:329",
         "targets/file-target/src/main/kotlin/com/amazonaws/sfc/filetarget/FileTargetWriter.kt:330",
-        "core/sfc-ipc/src/main/kotlin/com/amazonaws/sfc/ipc/IpcTargetServer.kt:94",
+        "core/sfc-main/src/main/kotlin/com/amazonaws/sfc/MainControllerService.kt:196",
+        "core/sfc-main/src/main/kotlin/com/amazonaws/sfc/MainControllerService.kt:549",
+        "core/sfc-main/src/main/kotlin/com/amazonaws/sfc/MainControllerService.kt:576-589",
+        "core/sfc-main/src/main/kotlin/com/amazonaws/sfc/MainControllerService.kt:526",
+        "core/sfc-main/src/main/kotlin/com/amazonaws/sfc/ShutdownSignals.kt:48",
+        "core/sfc-main/src/main/kotlin/com/amazonaws/sfc/ShutdownSignals.kt:59-70",
+        "core/sfc-main/src/main/kotlin/com/amazonaws/sfc/ScheduleWriter.kt:127-139",
         "ci/e2e/lib/sfcproc.py:63"
       ],
       "sinks": {
@@ -3599,32 +3605,28 @@
         {
           "kind": "recordCount",
           "min": 10
+        },
+        {
+          "kind": "fileCount",
+          "sink": "b",
+          "min": 1,
+          "comment": "Read after the stop: the stop closed B, and B wrote its buffer."
+        },
+        {
+          "kind": "fileRecordCount",
+          "sink": "b",
+          "min": 8
+        },
+        {
+          "kind": "logContains",
+          "text": "Schedules stopped and targets closed"
+        },
+        {
+          "kind": "exitCode",
+          "equals": 143,
+          "comment": "128 + SIGTERM, as for a process that does not handle the signal."
         }
       ],
-      "knownDefect": {
-        "ref": "targets/file-target/src/main/kotlin/com/amazonaws/sfc/filetarget/FileTargetWriter.kt:329",
-        "summary": "sfc-main has no shutdown hook, so a stop discards everything a target still buffers (FileTargetWriter.close() never runs)",
-        "assertCurrent": [
-          {
-            "kind": "fileCount",
-            "sink": "b",
-            "max": 0,
-            "comment": "Read after the stop: nothing was flushed."
-          }
-        ],
-        "assertCorrect": [
-          {
-            "kind": "fileCount",
-            "sink": "b",
-            "min": 1
-          },
-          {
-            "kind": "fileRecordCount",
-            "sink": "b",
-            "min": 8
-          }
-        ]
-      },
       "config": {
         "AWSVersion": "2022-04-02",
         "Name": "TGT-FILE-SHUTDOWN-LOSS-01",

@@ -12,9 +12,9 @@ Every destination - a directory, an SQS queue, a Kinesis stream, an MQTT broker,
                   them, in arrival order where the destination preserves it;
 * ``cleanup()``   remove what ``prepare()`` created.
 
-The runner calls ``wait()`` **while SFC is still running** and stops SFC only afterwards. sfc-main
-installs no JVM shutdown hook, so anything still buffered in a target when the process is stopped is
-lost; a case that waited for "the process to flush on exit" would be asserting on data that never comes.
+The runner calls ``wait()`` **while SFC is still running** and stops SFC only afterwards. A stop does
+make the targets write what they still buffer, but that comes after the sinks were read; a case that
+waited for "the process to flush on exit" would be asserting on data the runner has not collected.
 The one exception is ``drain()``: a destination that keeps no order (a case run's own SQS queue) holds an
 arbitrary subset of what was sent when the gate passes, so it is read to the end after the stop.
 

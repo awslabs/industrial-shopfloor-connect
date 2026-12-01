@@ -4,12 +4,12 @@
 
 Two facts about SFC shape everything here.
 
-**There is no shutdown hook in sfc-main.** ``Runtime.getRuntime().addShutdownHook`` appears only in
-core/sfc-ipc (IpcAdapterService, IpcTargetServer, IpcMetricsServer). So in in-process and uberjar mode
-a SIGTERM does *not* flush buffered target data: whatever a target is holding is lost. No case may
-therefore assert "stop the process and the data appears". Cases force a flush through configuration
-instead - ``"BufferCount": 1`` on the file target writes one file per record - and the runner waits for
-those records to appear *before* stopping anything.
+**A stop is not a gate.** On SIGTERM sfc-main stops its controller before the JVM shuts down, and the
+targets write what they buffer when they are closed (ShutdownSignals, MainControllerService; the IPC
+services have shutdown hooks of their own). A case still does not wait for "stop the process and the data
+appears": only the cases about the stop itself read a sink after it (TGT-FILE-SHUTDOWN-*). Cases force a
+flush through configuration - ``"BufferCount": 1`` on the file target writes one file per record - and
+the runner waits for those records to appear *before* stopping anything.
 
 **A liveness log line is not a readiness signal.** MainControllerService.kt:309 logs "Creating in
 process target writer for target ID ..." and line 310 *then* constructs the writer, so the line appears

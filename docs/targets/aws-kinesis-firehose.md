@@ -82,7 +82,7 @@ Requires IAM permission `firehose:PutRecordBatch` for the delivery stream the da
 ### BatchSize
 The BatchSize property specifies the maximum number of messages to accumulate before sending them in a single putRecordBatch API call to Kinesis Firehose. The default value is 10 messages per batch. If adding another message would cause the batch to exceed Firehose's maximum request size limit, the adapter will automatically send the current batch before the BatchSize limit is reached. This batching mechanism helps optimize network usage and reduce API calls while ensuring compliance with Firehose's size constraints
 
-There is no Interval for this target: a partially filled batch is only sent when BatchSize records (or 4 MiB) are buffered, and in the uberjar and in-process modes records still in the buffer when SFC stops are not sent. Keep BatchSize small for low-rate data.
+There is no Interval for this target: a partially filled batch is only sent when BatchSize records (or 4 MiB) are buffered, or when SFC is [stopped](../sfc-running-core-process.md#stopping-the-process). Records still in the buffer of a process that is killed are not sent. Keep BatchSize small for low-rate data.
 
 Without a [Formatter](#formatter), each record is the message JSON (or [Template](#template) output) followed by a newline.
 

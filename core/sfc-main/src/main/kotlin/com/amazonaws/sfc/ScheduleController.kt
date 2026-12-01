@@ -17,6 +17,7 @@ import com.amazonaws.sfc.metrics.MetricsCollector
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.io.Closeable
+import kotlin.time.Duration
 import kotlin.time.DurationUnit
 import kotlin.time.toDuration
 
@@ -63,6 +64,14 @@ class ScheduleController(private val reader: ScheduleReader, private val aggrega
         reader.blockUntilStopped()
         writer.blockUntilStopped()
     }
+
+    /**
+     * Waits until the writer of the schedule has closed the targets. That can be well before the controller is
+     * stopped, as the reader of the schedule ends at its next read.
+     * @param duration Duration Period to wait
+     * @return Boolean True if the targets were closed within the period
+     */
+    suspend fun waitUntilTargetsClosed(duration: Duration): Boolean = writer.waitUntilStopped(duration)
 
 
     companion object {
