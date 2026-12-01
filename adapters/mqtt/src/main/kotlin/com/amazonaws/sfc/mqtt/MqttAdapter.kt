@@ -281,11 +281,11 @@ class MqttAdapter(private val adapterID: String, private val configuration: Mqtt
                 sources.forEach { (sourceID, source) ->
                     // get the client
                     val client = clientCache.getItemAsync(sourceID, sourceID).await()
-                    // unsubscribe from all topics
+                    // unsubscribe from all topics, except for a kept session (keepsSession)
                     if (client != null) {
                         source.channels.values.forEach { channel ->
                             channel.topics.forEach { topic ->
-                                client.unsubscribe(topic)
+                                if (!keepsSession(source)) client.unsubscribe(topic)
                             }
                         }
                         client.disconnect()
@@ -350,18 +350,18 @@ class MqttAdapter(private val adapterID: String, private val configuration: Mqtt
         log.info("Creating client for source \"$sourceID\" at  ${brokerConfiguration.endPoint}")
 
         // Create the client
-        val id = "${this::class.simpleName}-${sourceConfiguration.protocolAdapterID}-${UUID.randomUUID()}"
+        val id = clientIdFor(sourceID, sourceConfiguration, brokerConfiguration)
         val client = try {
-            MqttHelper(brokerConfiguration, logger).buildClient(id, MemoryPersistence())
+            connectClient(sourceID, sourceConfiguration, brokerConfiguration, id)
         } catch (e: Exception) {
             log.error("Error connecting to ${brokerConfiguration.endPoint} for source \"$sourceID\", $e")
             return null
         }
 
         return try {
-            log.info("Connected to broker for source \"$sourceID\" at ${brokerConfiguration.endPoint} with session id \"$id\"")
+            log.info("Connected to broker for source \"$sourceID\" at ${brokerConfiguration.endPoint} with client id \"$id\" and a ${if (brokerConfiguration.cleanSession) "clean" else "kept"} session")
             // Setup subscriptions
-            subscribeAndKeepSubscribed(sourceID, sourceConfiguration, client)
+            setupSourceSubscriptions(sourceID, sourceConfiguration, client)
             client
         } catch (e: Exception) {
             log.error("Error setting up subscription ${brokerConfiguration.endPoint} for source \"$sourceID\", $e")
@@ -568,26 +568,74 @@ class MqttAdapter(private val adapterID: String, private val configuration: Mqtt
     private val sourceClients = ConcurrentHashMap<String, MqttClient>()
 
     /**
-     * Subscribes a new client to the topics of its source, and again every time Paho has reconnected it. The session
-     * is clean, so after a reconnect the broker no longer has the subscriptions, and without this the source stays
-     * connected and receives nothing.
+     * True if the session of a source is kept by its broker (CleanSession is false). The subscriptions of a kept
+     * session are what the broker keeps messages for until the source connects again, so they are not ended when
+     * the adapter stops.
+     * @param source MqttSourceConfiguration The Mqtt source
+     * @return Boolean
+     */
+    private fun keepsSession(source: MqttSourceConfiguration): Boolean =
+        configuration.mqttProtocolAdapters[source.protocolAdapterID]?.brokers?.get(source.sourceAdapterBrokerID)?.cleanSession == false
+
+    /**
+     * The client ID a source connects with. This is the ClientId of its broker, followed by the source ID when more
+     * sources of the adapter use that broker, as a broker lets one connection have a client ID. Without a ClientId
+     * it is a new ID for every client.
      * @param sourceID String Source ID
      * @param source MqttSourceConfiguration The Mqtt source
-     * @param client MqttClient The connected client
+     * @param broker MqttBrokerConfiguration The broker of the source
+     * @return String
      */
-    private fun subscribeAndKeepSubscribed(sourceID: String, source: MqttSourceConfiguration, client: MqttClient) {
+    private fun clientIdFor(sourceID: String, source: MqttSourceConfiguration, broker: MqttBrokerConfiguration): String {
+        val clientId = broker.clientId
+            ?: return "${this::class.simpleName}-${source.protocolAdapterID}-${UUID.randomUUID()}"
+        val sourcesOfBroker = sources.values.count {
+            it.protocolAdapterID == source.protocolAdapterID && it.sourceAdapterBrokerID == source.sourceAdapterBrokerID
+        }
+        return if (sourcesOfBroker > 1) "$clientId-$sourceID" else clientId
+    }
 
-        // A read that found the previous client disconnected made this one. The previous client is still reconnecting
-        // on its own: close it, or both would subscribe and every value would arrive twice.
-        val previous = sourceClients.put(sourceID, client)
-        if (previous != null && previous !== client) {
+    /**
+     * Connects a new client for a source, with the session settings of its broker.
+     * @param sourceID String Source ID
+     * @param source MqttSourceConfiguration The Mqtt source
+     * @param broker MqttBrokerConfiguration The broker of the source
+     * @param id String The client ID to connect with
+     * @return MqttClient The connected client
+     */
+    private fun connectClient(sourceID: String, source: MqttSourceConfiguration, broker: MqttBrokerConfiguration, id: String): MqttClient {
+
+        // A read that found the previous client disconnected is making this one. The previous client is still
+        // reconnecting on its own: close it, or both would subscribe and every value would arrive twice. Close it
+        // before this one connects: with a configured ClientId they have the same ID, which a broker lets one
+        // connection have, so each would keep taking the connection from the other.
+        sourceClients.remove(sourceID)?.let { previous ->
             try {
                 previous.close(true)
             } catch (_: Exception) {
             }
         }
 
-        client.setCallback(object : org.eclipse.paho.client.mqttv3.MqttCallbackExtended {
+        // The callback is set before the client connects: a broker sends what it kept for a session as soon as the
+        // client is connected
+        val client = MqttHelper(broker, logger).buildClient(id, MemoryPersistence(), broker.cleanSession, broker.keepAlive) { newClient ->
+            sourceCallback(sourceID, source, newClient)
+        }
+        sourceClients[sourceID] = client
+        return client
+    }
+
+    /**
+     * The callback of the client of a source. It subscribes the client to the topics of its source again every time
+     * Paho has reconnected it: after a reconnect with a clean session the broker no longer has the subscriptions, and
+     * without this the source stays connected and receives nothing. It also takes the messages that arrive before
+     * their subscription has a listener.
+     * @param sourceID String Source ID
+     * @param source MqttSourceConfiguration The Mqtt source
+     * @param client MqttClient The client of the source
+     */
+    private fun sourceCallback(sourceID: String, source: MqttSourceConfiguration, client: MqttClient) =
+        object : org.eclipse.paho.client.mqttv3.MqttCallbackExtended {
 
             override fun connectComplete(reconnect: Boolean, serverURI: String?) {
                 if (!reconnect || sourceClients[sourceID] !== client) return
@@ -607,13 +655,19 @@ class MqttAdapter(private val adapterID: String, private val configuration: Mqtt
                 logger.getCtxWarningLog(className, "connectionLost")("Connection to the broker lost for source \"$sourceID\", ${cause?.message ?: cause}")
             }
 
-            // Messages go to the listener of their subscription (setupSourceSubscriptions)
-            override fun messageArrived(topic: String?, message: MqttMessage?) {}
+            // A message goes to the listener of its subscription (setupSourceSubscriptions). Paho hands a message
+            // that has none to this method. That is what a broker kept for a session: it is sent as soon as the
+            // client is connected, before the subscribe calls have set the listeners.
+            override fun messageArrived(topic: String?, message: MqttMessage?) {
+                if (topic == null || message == null) return
+                source.channels.forEach { (channelID, channel) ->
+                    if (channel.topics.any { org.eclipse.paho.client.mqttv3.MqttTopic.isMatched(it, topic) }) {
+                        subscriptionHandler(receivedData, sourceID, channelID, channel, topic, message)
+                    }
+                }
+            }
 
             override fun deliveryComplete(token: org.eclipse.paho.client.mqttv3.IMqttDeliveryToken?) {}
-        })
-
-        setupSourceSubscriptions(sourceID, source, client)
-    }
+        }
 
 }

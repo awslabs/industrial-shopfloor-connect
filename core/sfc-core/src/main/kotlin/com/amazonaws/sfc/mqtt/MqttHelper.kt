@@ -75,7 +75,7 @@ class MqttHelper(private val mqttConnectionConfig: MqttConnectionOptions, privat
         keyManagerFactory
     }
 
-    private val connectionOptions: MqttConnectOptions by lazy {
+    private fun connectionOptions(cleanSession: Boolean, keepAliveInterval: Int): MqttConnectOptions {
 
         val sslContext = sslContext
 
@@ -84,9 +84,9 @@ class MqttHelper(private val mqttConnectionConfig: MqttConnectionOptions, privat
         if (sslContext != null) {
             options.socketFactory = sslContext.socketFactory
         }
-        options.keepAliveInterval = 300
+        options.keepAliveInterval = keepAliveInterval
         options.isAutomaticReconnect = true
-        options.isCleanSession = true
+        options.isCleanSession = cleanSession
         options.connectionTimeout = mqttConnectionConfig.connectTimeout.inWholeSeconds.toInt()
         options.isHttpsHostnameVerificationEnabled = mqttConnectionConfig.verifyHostname
 
@@ -97,7 +97,7 @@ class MqttHelper(private val mqttConnectionConfig: MqttConnectionOptions, privat
         if (mqttConnectionConfig.username != null) {
             options.userName = mqttConnectionConfig.username
         }
-        options
+        return options
     }
 
     private val sslContext: SSLContext? by lazy {
@@ -148,14 +148,44 @@ class MqttHelper(private val mqttConnectionConfig: MqttConnectionOptions, privat
         serverCertificates
     }
 
-    fun buildClient(clientID: String, persistence: MqttClientPersistence = MemoryPersistence()): MqttClient {
+    /**
+     * Builds a client and connects it with a clean session and a keep alive interval of
+     * [DEFAULT_KEEP_ALIVE_INTERVAL] seconds.
+     * @param clientID String Client ID to connect with
+     * @param persistence MqttClientPersistence Persistence for the client
+     * @return MqttClient The connected client
+     */
+    fun buildClient(clientID: String, persistence: MqttClientPersistence = MemoryPersistence()): MqttClient =
+        buildClient(clientID, persistence, cleanSession = true, keepAliveInterval = DEFAULT_KEEP_ALIVE_INTERVAL)
+
+    /**
+     * Builds a client and connects it.
+     * @param clientID String Client ID to connect with
+     * @param persistence MqttClientPersistence Persistence for the client
+     * @param cleanSession Boolean False keeps the session: the broker holds, under the client ID, the subscriptions
+     * of the client and the QoS 1 and 2 messages that are published for them while the client is away
+     * @param keepAliveInterval Int Keep alive interval in seconds, 0 for none
+     * @param callback Makes the callback of the client. It is set before the client connects, so it also gets the
+     * messages a broker sends as soon as the connection is made, as it does with what it kept for a session
+     * @return MqttClient The connected client
+     */
+    fun buildClient(
+        clientID: String,
+        persistence: MqttClientPersistence,
+        cleanSession: Boolean,
+        keepAliveInterval: Int,
+        callback: ((MqttClient) -> org.eclipse.paho.client.mqttv3.MqttCallback)? = null
+    ): MqttClient {
 
         val log = logger.getCtxLoggers(className, "mqttClient")
 
         try {
             log.trace("Building mqtt client")
-            val options = connectionOptions
+            val options = connectionOptions(cleanSession, keepAliveInterval)
             val client = MqttClient(mqttConnectionConfig.endPoint, clientID, persistence)
+            if (callback != null) {
+                client.setCallback(callback(client))
+            }
             log.trace("Connecting to ${mqttConnectionConfig.endPoint}:${mqttConnectionConfig.port}")
             client.connect(options)
             return client
@@ -163,6 +193,10 @@ class MqttHelper(private val mqttConnectionConfig: MqttConnectionOptions, privat
             logger.getCtxErrorLog(className, "client")("Error building MQTT client, $e")
             throw e
         }
+    }
+
+    companion object {
+        const val DEFAULT_KEEP_ALIVE_INTERVAL = 300
     }
 
 }

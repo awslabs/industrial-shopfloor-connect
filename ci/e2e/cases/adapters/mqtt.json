@@ -2510,6 +2510,525 @@
       }
     },
     {
+      "id": "ADP-MQTT-SESSION-01",
+      "title": "With a kept session (ClientId, CleanSession false) what is published during a connection outage arrives afterwards",
+      "tier": "local-infra",
+      "priority": "P1",
+      "intent": "The broker of the source has a ClientId and CleanSession false (MqttBrokerConfiguration.kt:28-54), so the adapter connects with that client ID (MqttAdapter.kt:589-595) and the broker keeps the session (MqttAdapter.kt:621-622, MqttHelper.kt:89): the subscriptions, and the QoS 1 messages published while the client is away. A tcpgate between SFC and the broker drops the connection after the read that delivered the retained {v:1}; while it is closed, 2 and 3 are published straight to the broker, not retained. After the gate opens Paho reconnects, the broker sends what it kept, and both arrive. With a clean session (the default) the broker kept nothing and neither does: the case then times out waiting for 3.",
+      "pins": [
+        "adapters/mqtt/src/main/kotlin/com/amazonaws/sfc/mqtt/config/MqttBrokerConfiguration.kt:28-54",
+        "adapters/mqtt/src/main/kotlin/com/amazonaws/sfc/mqtt/MqttAdapter.kt:589-595",
+        "adapters/mqtt/src/main/kotlin/com/amazonaws/sfc/mqtt/MqttAdapter.kt:621-622",
+        "adapters/mqtt/src/main/kotlin/com/amazonaws/sfc/mqtt/MqttAdapter.kt:661-665",
+        "adapters/mqtt/src/main/kotlin/com/amazonaws/sfc/mqtt/MqttAdapter.kt:288",
+        "core/sfc-core/src/main/kotlin/com/amazonaws/sfc/mqtt/MqttHelper.kt:89",
+        "core/sfc-core/src/main/kotlin/com/amazonaws/sfc/mqtt/MqttHelper.kt:187"
+      ],
+      "services": [
+        {
+          "name": "broker",
+          "kind": "mosquitto"
+        },
+        {
+          "name": "gate",
+          "kind": "tcpgate",
+          "args": {
+            "to": "broker"
+          }
+        },
+        {
+          "name": "fixtures",
+          "kind": "command",
+          "args": {
+            "readyLog": "published all",
+            "argv": [
+              "python",
+              "${COUNTERPARTS}/publish.py",
+              "mqtt",
+              "--port",
+              "${SFC_E2E_BROKER_PORT}",
+              "--retain",
+              "--interval-ms",
+              "0",
+              "--linger",
+              "--message",
+              "e2e/rs",
+              "{\"v\": 1}"
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "wait": {
+            "sink": "main",
+            "records": 2
+          },
+          "comment": "record 2 is the read that delivered v=1"
+        },
+        {
+          "do": "gate-close",
+          "service": "gate"
+        },
+        {
+          "do": "run",
+          "argv": [
+            "python",
+            "${COUNTERPARTS}/publish.py",
+            "mqtt",
+            "--port",
+            "${SFC_E2E_BROKER_PORT}",
+            "--interval-ms",
+            "0",
+            "--message",
+            "e2e/rs",
+            "{\"v\": 2}",
+            "--message",
+            "e2e/rs",
+            "{\"v\": 3}"
+          ]
+        },
+        {
+          "do": "gate-open",
+          "service": "gate"
+        },
+        {
+          "wait": {
+            "sink": "main",
+            "records": 1,
+            "where": {
+              "sources.m.values.e2e/rs.value": 3.0
+            }
+          }
+        }
+      ],
+      "timeoutSeconds": 60,
+      "assert": [
+        {
+          "kind": "channelValueSet",
+          "source": "m",
+          "channel": "e2e/rs",
+          "values": [
+            1.0,
+            2.0,
+            3.0
+          ],
+          "strictTypes": true
+        },
+        {
+          "kind": "logContains",
+          "text": "and a kept session"
+        }
+      ],
+      "config": {
+        "AWSVersion": "2022-04-02",
+        "Name": "ADP-MQTT-SESSION-01",
+        "LogLevel": "Info",
+        "Schedules": [
+          {
+            "Name": "R",
+            "Interval": 3000,
+            "Sources": {
+              "hb": [
+                "*"
+              ],
+              "m": [
+                "*"
+              ]
+            },
+            "Targets": [
+              "File"
+            ]
+          }
+        ],
+        "Sources": {
+          "hb": {
+            "Name": "hb",
+            "ProtocolAdapter": "Sim",
+            "Channels": {
+              "n": {
+                "Name": "n",
+                "Simulation": {
+                  "SimulationType": "Counter",
+                  "DataType": "Int",
+                  "Min": 0,
+                  "Max": 1000000
+                }
+              }
+            }
+          },
+          "m": {
+            "Name": "m",
+            "ProtocolAdapter": "MqttAdapter",
+            "AdapterBroker": "b",
+            "Channels": {
+              "r": {
+                "Topics": [
+                  "e2e/rs"
+                ],
+                "Selector": "v"
+              }
+            }
+          }
+        },
+        "Targets": {
+          "File": {
+            "TargetType": "FILE-TARGET",
+            "Directory": "${SFC_E2E_SINK}",
+            "Json": true,
+            "UtcTime": true,
+            "Extension": ".json",
+            "BufferSize": 1,
+            "BufferCount": 1
+          }
+        },
+        "ProtocolAdapters": {
+          "Sim": {
+            "AdapterType": "SIMULATOR"
+          },
+          "MqttAdapter": {
+            "AdapterType": "MQTT",
+            "Brokers": {
+              "b": {
+                "EndPoint": "tcp://127.0.0.1:${SFC_E2E_GATE_PORT}",
+                "Port": "${SFC_E2E_GATE_PORT}",
+                "WaitAfterConnectError": 1,
+                "ClientId": "sfc-${SFC_E2E_MARKER}",
+                "CleanSession": false
+              }
+            },
+            "ReadMode": "KeepAll"
+          }
+        },
+        "Metadata": {
+          "runId": "${SFC_E2E_RUN_ID}",
+          "case": "${SFC_E2E_CASE}",
+          "mode": "${SFC_E2E_MODE}",
+          "marker": "${SFC_E2E_MARKER}"
+        }
+      },
+      "uberjar": {
+        "AdapterTypes": {
+          "MQTT": {
+            "FactoryClassName": "com.amazonaws.sfc.mqtt.MqttAdapter"
+          },
+          "SIMULATOR": {
+            "FactoryClassName": "com.amazonaws.sfc.simulator.SimulatorAdapter"
+          }
+        },
+        "TargetTypes": {
+          "FILE-TARGET": {
+            "FactoryClassName": "com.amazonaws.sfc.filetarget.FileTargetWriter"
+          }
+        }
+      },
+      "inprocess": {
+        "AdapterTypes": {
+          "MQTT": {
+            "FactoryClassName": "com.amazonaws.sfc.mqtt.MqttAdapter",
+            "JarFiles": [
+              "${SFC_DEPLOYMENT_DIR}/mqtt/lib"
+            ]
+          },
+          "SIMULATOR": {
+            "FactoryClassName": "com.amazonaws.sfc.simulator.SimulatorAdapter",
+            "JarFiles": [
+              "${SFC_DEPLOYMENT_DIR}/simulator/lib"
+            ]
+          }
+        },
+        "TargetTypes": {
+          "FILE-TARGET": {
+            "FactoryClassName": "com.amazonaws.sfc.filetarget.FileTargetWriter",
+            "JarFiles": [
+              "${SFC_DEPLOYMENT_DIR}/file-target/lib"
+            ]
+          }
+        }
+      },
+      "ipcServices": {
+        "SimServer": {
+          "module": "simulator"
+        },
+        "MqttAdapterServer": {
+          "module": "mqtt"
+        },
+        "FileServer": {
+          "module": "file-target"
+        }
+      },
+      "ipc": {
+        "ProtocolAdapters": {
+          "Sim": {
+            "AdapterServer": "SimServer"
+          },
+          "MqttAdapter": {
+            "AdapterServer": "MqttAdapterServer"
+          }
+        },
+        "AdapterServers": {
+          "SimServer": {
+            "Address": "${SFC_E2E_IPC_HOST}",
+            "Port": 50000
+          },
+          "MqttAdapterServer": {
+            "Address": "${SFC_E2E_IPC_HOST}",
+            "Port": 50001
+          }
+        },
+        "Targets": {
+          "File": {
+            "TargetServer": "FileServer"
+          }
+        },
+        "TargetServers": {
+          "FileServer": {
+            "Address": "${SFC_E2E_IPC_HOST}",
+            "Port": 50002
+          }
+        }
+      }
+    },
+    {
+      "id": "ADP-MQTT-SESSION-02",
+      "title": "With a kept session what is published while SFC is stopped arrives when it starts again",
+      "tier": "local-infra",
+      "priority": "P1",
+      "intent": "The configuration of ADP-MQTT-SESSION-01 without the gate. SFC reads the retained {v:1} and is stopped (SIGTERM); 2 and 3 are published while no SFC runs, and SFC starts again with the same ClientId. The broker sends what it kept as soon as the client is connected, before the adapter's subscribe calls have set their listeners, so the callback is set before the connect (MqttHelper.kt:187) and routes those messages by topic filter (MqttAdapter.kt:661-665). Both arrive. An adapter that is stopped does not unsubscribe a kept session (MqttAdapter.kt:288): unsubscribing would end what the broker keeps messages for. In-process and uberjar only: in IPC the adapter is its own process, which a SIGTERM to sfc-main does not stop.",
+      "pins": [
+        "adapters/mqtt/src/main/kotlin/com/amazonaws/sfc/mqtt/config/MqttBrokerConfiguration.kt:28-54",
+        "adapters/mqtt/src/main/kotlin/com/amazonaws/sfc/mqtt/MqttAdapter.kt:589-595",
+        "adapters/mqtt/src/main/kotlin/com/amazonaws/sfc/mqtt/MqttAdapter.kt:621-622",
+        "adapters/mqtt/src/main/kotlin/com/amazonaws/sfc/mqtt/MqttAdapter.kt:661-665",
+        "adapters/mqtt/src/main/kotlin/com/amazonaws/sfc/mqtt/MqttAdapter.kt:288",
+        "core/sfc-core/src/main/kotlin/com/amazonaws/sfc/mqtt/MqttHelper.kt:89",
+        "core/sfc-core/src/main/kotlin/com/amazonaws/sfc/mqtt/MqttHelper.kt:187"
+      ],
+      "services": [
+        {
+          "name": "broker",
+          "kind": "mosquitto"
+        },
+        {
+          "name": "fixtures",
+          "kind": "command",
+          "args": {
+            "readyLog": "published all",
+            "argv": [
+              "python",
+              "${COUNTERPARTS}/publish.py",
+              "mqtt",
+              "--port",
+              "${SFC_E2E_BROKER_PORT}",
+              "--retain",
+              "--interval-ms",
+              "0",
+              "--linger",
+              "--message",
+              "e2e/rs",
+              "{\"v\": 1}"
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "wait": {
+            "sink": "main",
+            "records": 2
+          },
+          "comment": "record 2 is the read that delivered v=1"
+        },
+        {
+          "do": "sigterm",
+          "process": "sfc-main"
+        },
+        {
+          "wait": {
+            "exit": "sfc-main"
+          }
+        },
+        {
+          "do": "run",
+          "argv": [
+            "python",
+            "${COUNTERPARTS}/publish.py",
+            "mqtt",
+            "--port",
+            "${SFC_E2E_BROKER_PORT}",
+            "--interval-ms",
+            "0",
+            "--message",
+            "e2e/rs",
+            "{\"v\": 2}",
+            "--message",
+            "e2e/rs",
+            "{\"v\": 3}"
+          ]
+        },
+        {
+          "do": "restart-sfc"
+        },
+        {
+          "wait": {
+            "sink": "main",
+            "records": 1,
+            "where": {
+              "sources.m.values.e2e/rs.value": 3.0
+            }
+          }
+        }
+      ],
+      "timeoutSeconds": 60,
+      "assert": [
+        {
+          "kind": "channelValueSet",
+          "source": "m",
+          "channel": "e2e/rs",
+          "values": [
+            1.0,
+            2.0,
+            3.0
+          ],
+          "strictTypes": true
+        },
+        {
+          "kind": "logContains",
+          "text": "and a kept session"
+        }
+      ],
+      "config": {
+        "AWSVersion": "2022-04-02",
+        "Name": "ADP-MQTT-SESSION-02",
+        "LogLevel": "Info",
+        "Schedules": [
+          {
+            "Name": "R",
+            "Interval": 3000,
+            "Sources": {
+              "hb": [
+                "*"
+              ],
+              "m": [
+                "*"
+              ]
+            },
+            "Targets": [
+              "File"
+            ]
+          }
+        ],
+        "Sources": {
+          "hb": {
+            "Name": "hb",
+            "ProtocolAdapter": "Sim",
+            "Channels": {
+              "n": {
+                "Name": "n",
+                "Simulation": {
+                  "SimulationType": "Counter",
+                  "DataType": "Int",
+                  "Min": 0,
+                  "Max": 1000000
+                }
+              }
+            }
+          },
+          "m": {
+            "Name": "m",
+            "ProtocolAdapter": "MqttAdapter",
+            "AdapterBroker": "b",
+            "Channels": {
+              "r": {
+                "Topics": [
+                  "e2e/rs"
+                ],
+                "Selector": "v"
+              }
+            }
+          }
+        },
+        "Targets": {
+          "File": {
+            "TargetType": "FILE-TARGET",
+            "Directory": "${SFC_E2E_SINK}",
+            "Json": true,
+            "UtcTime": true,
+            "Extension": ".json",
+            "BufferSize": 1,
+            "BufferCount": 1
+          }
+        },
+        "ProtocolAdapters": {
+          "Sim": {
+            "AdapterType": "SIMULATOR"
+          },
+          "MqttAdapter": {
+            "AdapterType": "MQTT",
+            "Brokers": {
+              "b": {
+                "EndPoint": "tcp://127.0.0.1:${SFC_E2E_BROKER_PORT}",
+                "Port": "${SFC_E2E_BROKER_PORT}",
+                "WaitAfterConnectError": 1,
+                "ClientId": "sfc-${SFC_E2E_MARKER}",
+                "CleanSession": false
+              }
+            },
+            "ReadMode": "KeepAll"
+          }
+        },
+        "Metadata": {
+          "runId": "${SFC_E2E_RUN_ID}",
+          "case": "${SFC_E2E_CASE}",
+          "mode": "${SFC_E2E_MODE}",
+          "marker": "${SFC_E2E_MARKER}"
+        }
+      },
+      "uberjar": {
+        "AdapterTypes": {
+          "MQTT": {
+            "FactoryClassName": "com.amazonaws.sfc.mqtt.MqttAdapter"
+          },
+          "SIMULATOR": {
+            "FactoryClassName": "com.amazonaws.sfc.simulator.SimulatorAdapter"
+          }
+        },
+        "TargetTypes": {
+          "FILE-TARGET": {
+            "FactoryClassName": "com.amazonaws.sfc.filetarget.FileTargetWriter"
+          }
+        }
+      },
+      "inprocess": {
+        "AdapterTypes": {
+          "MQTT": {
+            "FactoryClassName": "com.amazonaws.sfc.mqtt.MqttAdapter",
+            "JarFiles": [
+              "${SFC_DEPLOYMENT_DIR}/mqtt/lib"
+            ]
+          },
+          "SIMULATOR": {
+            "FactoryClassName": "com.amazonaws.sfc.simulator.SimulatorAdapter",
+            "JarFiles": [
+              "${SFC_DEPLOYMENT_DIR}/simulator/lib"
+            ]
+          }
+        },
+        "TargetTypes": {
+          "FILE-TARGET": {
+            "FactoryClassName": "com.amazonaws.sfc.filetarget.FileTargetWriter",
+            "JarFiles": [
+              "${SFC_DEPLOYMENT_DIR}/file-target/lib"
+            ]
+          }
+        }
+      },
+      "modes": [
+        "inprocess",
+        "uberjar"
+      ]
+    },
+    {
       "id": "ADP-MQTT-RETAINED-01",
       "title": "Retained JSON messages are decoded with Selectors (nested path, array index, whole payload); a big integer loses precision (known defect)",
       "tier": "local-infra",
